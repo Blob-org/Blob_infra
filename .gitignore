@@ -1,0 +1,6 @@
+node_modules
+stack/logs
+.env
+*.tfstate
+*.tfstate.*
+.terraform

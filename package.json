@@ -1,0 +1,19 @@
+{
+  "name": "blob_infra",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test ./scripts",
+    "stack:up": "./stack/up.sh",
+    "stack:down": "./stack/down.sh",
+    "stack:logs": "./stack/logs.sh"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@types/bun": "^1.4.3",
+    "typescript": "^5"
+  }
+}

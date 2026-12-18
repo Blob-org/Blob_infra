@@ -1,0 +1,71 @@
+name: PR checks
+
+# Shared checks, called by every repo's pr-checks.yml (README "Shared
+# workflows"): a type label and a link to an open issue. The caller sets the
+# trigger (pull_request: opened, reopened, edited, synchronize, labeled,
+# unlabeled) and the concurrency group; a called workflow has none of its own,
+# because one with the caller's group would wait on the caller forever.
+on:
+  workflow_call:
+    inputs:
+      infra_ref:
+        description: >
+          Blob_infra tag to take scripts/check-issue.ts from. Keep it the same
+          as the tag in the caller's `uses:` line.
+        type: string
+        default: v1
+
+permissions:
+  contents: read
+
+jobs:
+  labels:
+    name: labels
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a type label
+        env:
+          LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          allowed='["feature","enhancement","bug","documentation"]'
+          blocked='["wontfix","invalid","duplicate"]'
+          echo "Labels on PR: $LABELS"
+
+          bad=$(jq -rn --argjson l "$LABELS" --argjson b "$blocked" '$l - ($l - $b) | join(", ")')
+          if [ -n "$bad" ]; then
+            echo "::error::PR has blocking label(s): $bad"
+            exit 1
+          fi
+
+          ok=$(jq -rn --argjson l "$LABELS" --argjson a "$allowed" '$l - ($l - $a) | length')
+          if [ "$ok" -eq 0 ]; then
+            echo "::error::Add at least one type label: feature, enhancement, bug or documentation."
+            exit 1
+          fi
+
+  issue:
+    name: issue
+    # Dependabot's update PRs have no issue to link.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      # The script lives here, not in the caller. In this repo's own PRs, use
+      # the PR's version so a change to it is tested before it is tagged.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Blob-org/Blob_infra
+          ref: ${{ github.repository == 'Blob-org/Blob_infra' && github.sha || inputs.infra_ref }}
+          path: blob_infra
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Match PR to an open issue
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.head_ref }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bun blob_infra/scripts/check-issue.ts

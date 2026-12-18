@@ -1,0 +1,156 @@
+name: Security
+
+# Shared security scan, called by every repo's security.yml (README "Shared
+# workflows"). The caller sets the triggers (push to main, pull_request, a
+# weekly schedule, workflow_dispatch) and the concurrency group.
+#
+# - secrets: gitleaks over the whole history. Always.
+# - dependencies: bun audit. Off for repos without a bun.lock.
+# - code-scanning + codeql: CodeQL, skipped where code scanning isn't
+#   available (a private repo without GitHub Advanced Security).
+# - image: Trivy scan of the repo's Dockerfile. Off for repos without one.
+#
+# Tool versions are pinned (actions by commit, binaries by hash).
+on:
+  workflow_call:
+    inputs:
+      bun_audit:
+        description: Run bun audit (needs a bun.lock at the repo root).
+        type: boolean
+        default: true
+      audit_ignore:
+        description: >
+          Space-separated advisory ids bun audit ignores. Default:
+          GHSA-fc5q-39xc-vjpf, a picomatch ReDoS that only lint-staged pulls
+          in, with no fixed release yet. Drop it once picomatch > 4.0.7 is out.
+        type: string
+        default: GHSA-fc5q-39xc-vjpf
+      image:
+        description: Build the repo's Dockerfile and scan the image with Trivy.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Scan the whole history for secrets
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "${SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --exit-code 1 .
+
+  dependencies:
+    name: dependencies (bun audit)
+    if: inputs.bun_audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Audit for known vulnerabilities (moderate and up)
+        env:
+          IGNORE: ${{ inputs.audit_ignore }}
+        run: |
+          flags=()
+          for id in $IGNORE; do flags+=("--ignore=$id"); done
+          bun audit --audit-level=moderate "${flags[@]}"
+
+  code-scanning:
+    name: code scanning available
+    # Code scanning on a private repo needs GitHub Advanced Security: without
+    # it CodeQL runs but its upload fails. Ask GitHub, and skip CodeQL (shown
+    # as skipped, not passed) until it is available, e.g. once the repo is
+    # public. 404 "no analysis found" means available but never run yet.
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: read
+    outputs:
+      available: ${{ steps.probe.outputs.available }}
+    steps:
+      - id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if out=$(gh api "repos/$GITHUB_REPOSITORY/code-scanning/alerts?per_page=1" 2>&1) \
+            || ! grep -qi "advanced security" <<<"$out"; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "CodeQL skipped: code scanning on this private repo needs GitHub Advanced Security." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  codeql:
+    name: codeql (${{ matrix.language }})
+    needs: code-scanning
+    if: needs.code-scanning.outputs.available == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # actions: the workflow files themselves (injection, permissions).
+        language: [javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: github/codeql-action/init@1fc58d04a4d4374f921bdac573c3811c240f9c26 # v4.39.2
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+
+      - uses: github/codeql-action/analyze@1fc58d04a4d4374f921bdac573c3811c240f9c26 # v4.39.2
+        with:
+          category: /language:${{ matrix.language }}
+
+  image:
+    name: image (trivy)
+    if: inputs.image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the image
+        run: docker build -t app:scan .
+
+      - name: Install Trivy
+        # The binary from the release, checked against a pinned hash, instead
+        # of a third-party action whose tags could be moved.
+        env:
+          VERSION: 0.76.1
+          SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/trivy.tgz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${VERSION}/trivy_${VERSION}_Linux-64bit.tar.gz"
+          echo "${SHA256}  $RUNNER_TEMP/trivy.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP/bin" trivy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Scan the image
+        # Fails on HIGH or CRITICAL issues that have a fix: OS packages from
+        # the base image and the app's dependencies, plus secrets baked in.
+        run: >
+          trivy image --no-progress --scanners vuln,secret
+          --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+          app:scan
