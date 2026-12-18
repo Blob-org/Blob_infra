@@ -105,6 +105,7 @@ jobs:
     with:
       image: true       # false where there is no Dockerfile (docs, observability, e2e)
       bun_audit: true   # false where there is no bun.lock (docs, observability)
+      # codeql_languages: '["actions"]'  # where there's no JS/TS outside hidden folders (docs, observability)
     permissions:
       contents: read
       actions: read
