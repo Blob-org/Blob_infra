@@ -1,0 +1,13 @@
+name: Branch name
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  branch-name:
+    uses: ./.github/workflows/reusable-branch-name.yml

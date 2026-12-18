@@ -1,3 +1,131 @@
 # Blob_infra
 
-What runs the Blob system as a whole: the full local stack, shared CI workflows, and later cloud and deploy config. See [ADR 0014](https://github.com/Blob-org/Blob_docs/blob/main/docs/decisions/0014-infra-repo.md).
+Everything that runs the Blob system as a whole, as opposed to any one service: the full local stack, the CI workflows every repo shares, and (later) the cloud resources and Kubernetes deploy config. Why it exists and what belongs here: [ADR 0014](https://github.com/Blob-org/Blob_docs/blob/main/docs/decisions/0014-infra-repo.md).
+
+Each service still lives in its own repo ([ADR 0008](https://github.com/Blob-org/Blob_docs/blob/main/docs/decisions/0008-repo-per-service.md)) with its code, tests, `Dockerfile` and a `compose.yaml` for working on it alone. Nothing here is needed to build or test one service.
+
+| Folder | What | Status |
+| --- | --- | --- |
+| `stack/` | Start, stop and collect logs for the whole system | Phase 1 |
+| `.github/workflows/reusable-*.yml` | Branch-name, PR and security checks every repo calls | Phase 1 |
+| `scripts/` | `check-issue.ts`, used by the shared PR checks | Phase 1 |
+| `terraform/` | EKS, S3 bucket rules, IAM, SES, RDS (Postgres), MSK (Kafka) | Phase 2 |
+| `deploy/`, `env/` | A Helm chart per service, staging and prod values | Phase 3 |
+
+No secret is ever committed here: this repo is public, like the service repos. Environments name their secrets; the values live in AWS and GitHub.
+
+## Run the whole system
+
+Check out the repos side by side:
+
+```text
+Blob_auth/  Blob_storage/  Blob_api_gateway/  Blob_frontend/  Blob_observability/  Blob_infra/
+```
+
+Then, from `Blob_infra`, with Docker and Bun installed:
+
+```sh
+./stack/up.sh                          # auth, storage, gateway, frontend
+WITH_OBSERVABILITY=1 ./stack/up.sh     # plus Loki, Alloy and Grafana
+./stack/logs.sh                        # every container's log in stack/logs/
+./stack/down.sh                        # stop everything and delete its data
+```
+
+| Service | URL |
+| --- | --- |
+| Frontend | <http://localhost:5173> |
+| Gateway | <http://localhost:8080> |
+| Auth | <http://localhost:4000> |
+| Storage | <http://localhost:3000> (S3Mock on 9090, Kafka on 9094) |
+| Grafana | <http://localhost:3001> (with `WITH_OBSERVABILITY=1`) |
+
+Each stack starts from its own repo's `compose.yaml`. Auth goes first because it creates the shared `blob-storage` network. If auth has no `.env`, `up.sh` generates throwaway signing and MFA keys.
+
+Settings (environment variables):
+
+- `AUTH_DIR`, `STORAGE_DIR`, `GATEWAY_DIR`, `FRONTEND_DIR`, `OBSERVABILITY_DIR`: where a repo is, if not next to this one.
+- `STACK_OVERRIDES=<dir>`: adds `<dir>/<stack>.override.yaml` on top of a stack's `compose.yaml` (stacks: `auth`, `storage`, `gateway`, `frontend`, `observability`). Blob_e2e uses this for its small upload limits.
+- `LOGS_DIR`: where `logs.sh` writes (default `stack/logs`).
+
+## Shared workflows
+
+Every repo runs the same branch-name, PR and security checks. Instead of a copy each, they call the versions here, pinned to a tag:
+
+```yaml
+# .github/workflows/branch-name.yml
+name: Branch name
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  branch-name:
+    uses: Blob-org/Blob_infra/.github/workflows/reusable-branch-name.yml@v1
+```
+
+```yaml
+# .github/workflows/pr-checks.yml
+name: PR checks
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize, labeled, unlabeled]
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  pr-checks:
+    uses: Blob-org/Blob_infra/.github/workflows/reusable-pr-checks.yml@v1
+    permissions:
+      contents: read
+      issues: read
+```
+
+```yaml
+# .github/workflows/security.yml
+name: Security
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  security:
+    uses: Blob-org/Blob_infra/.github/workflows/reusable-security.yml@v1
+    with:
+      image: true       # false where there is no Dockerfile (docs, observability, e2e)
+      bun_audit: true   # false where there is no bun.lock (docs, observability)
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+```
+
+What a caller needs to know:
+
+- **Check names change.** A called job shows up as `<caller job> / <job>`, e.g. `pr-checks / labels` instead of `labels`. Update the required status checks in each repo's branch protection when it switches over.
+- **Releases.** A change to a shared workflow reaches no repo until it is tagged. Fix or extend it here, tag `v1.x.y`, then move the `v1` tag to it. A breaking change gets `v2`, and repos move to it one PR at a time. `reusable-pr-checks.yml` checks out `scripts/check-issue.ts` at its `infra_ref` input (default `v1`): keep it the same as the tag in `uses:`.
+- **Visibility.** Public repos can only call workflows in public repos, which is why this repo is public.
+
+This repo runs the same checks on itself through local callers (`branch-name.yml`, `pr-checks.yml`, `security.yml`), so a change is tested in its own PR before it is tagged.
+
+## Working here
+
+```sh
+bun install
+bun run lint && bun run typecheck && bun run test
+shellcheck -x stack/*.sh
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+```
+
+CI (`ci.yml`) runs the same. PRs follow the same rules as every Blob repo: a branch named `<feat|fix|docs|chore>/<issue>-slug`, a linked open issue and a type label.
