@@ -6,7 +6,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "typecheck": "tsc --noEmit",
-    "test": "bun test ./scripts",
+    "test": "bun test ./tests",
     "stack:up": "./stack/up.sh",
     "stack:down": "./stack/down.sh",
     "stack:logs": "./stack/logs.sh"
