@@ -7,13 +7,6 @@ name: PR checks
 # because one with the caller's group would wait on the caller forever.
 on:
   workflow_call:
-    inputs:
-      infra_ref:
-        description: >
-          Blob_infra tag to take scripts/check-issue.ts from. Keep it the same
-          as the tag in the caller's `uses:` line.
-        type: string
-        default: v1
 
 permissions:
   contents: read
@@ -52,20 +45,64 @@ jobs:
       contents: read
       issues: read
     steps:
-      # The script lives here, not in the caller. In this repo's own PRs, use
-      # the PR's version so a change to it is tested before it is tagged.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Blob-org/Blob_infra
-          ref: ${{ github.repository == 'Blob-org/Blob_infra' && github.sha || inputs.infra_ref }}
-          path: blob_infra
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-
+      # Self-contained (no checkout), so callers can pin this workflow by
+      # commit. tests/check-issue.test.ts runs this exact script.
       - name: Match PR to an open issue
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_REF: ${{ github.head_ref }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bun blob_infra/scripts/check-issue.ts
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Every issue number the PR mentions, most likely first: "Closes #N"
+          # style references, then any other #N in the title or body, then the
+          # branch name (feat/N-slug). A PR can mention other PRs ("stacked on
+          # #12"), so each is tried in turn.
+          texts="$PR_TITLE"$'\n'"$PR_BODY"
+          numbers=()
+          add() {
+            local n
+            for n in "$@"; do
+              n=$((10#$n))
+              [[ " ${numbers[*]} " == *" $n "* ]] || numbers+=("$n")
+            done
+          }
+          mapfile -t found < <(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+\b' <<<"$texts" | grep -oE '[0-9]+$' || true)
+          add "${found[@]}"
+          mapfile -t found < <(grep -oE '#[0-9]+\b' <<<"$texts" | tr -d '#' || true)
+          add "${found[@]}"
+          if [[ "$HEAD_REF" =~ ^[^/]+/([0-9]+)- ]]; then add "${BASH_REMATCH[1]}"; fi
+
+          if [ ${#numbers[@]} -eq 0 ]; then
+            echo '::error::No issue reference found. Add "Closes #123" to the PR description, "#123" to the title, or use a branch like feat/123-short-desc.'
+            exit 1
+          fi
+
+          rejected=()
+          for n in "${numbers[@]}"; do
+            if ! issue=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n" 2>&1); then
+              if grep -q "HTTP 404" <<<"$issue"; then
+                rejected+=("Issue #$n does not exist.")
+                continue
+              fi
+              echo "::error::GitHub returned an error for issue #$n: $issue"
+              exit 1
+            fi
+            if jq -e '.pull_request' <<<"$issue" >/dev/null; then
+              rejected+=("#$n is a pull request, not an issue.")
+              continue
+            fi
+            if [ "$(jq -r '.state' <<<"$issue")" = "closed" ]; then
+              rejected+=("Issue #$n is closed. Reference an open issue.")
+              continue
+            fi
+            # Issue titles are user input and the summary is Markdown, so a
+            # title like "![x](https://evil/pixel)" must not render.
+            title=$(jq -r '.title' <<<"$issue" | sed 's/[][\\`*_{}()#+.!<>|~-]/\\&/g')
+            line="**Issue:** [#$n]($(jq -r '.html_url' <<<"$issue")): $title"
+            echo "$line"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$line" >>"$GITHUB_STEP_SUMMARY"; fi
+            exit 0
+          done
+          echo "::error::No referenced open issue. ${rejected[*]}"
+          exit 1

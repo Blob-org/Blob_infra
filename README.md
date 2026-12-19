@@ -8,7 +8,7 @@ Each service still lives in its own repo ([ADR 0008](https://github.com/Blob-org
 | --- | --- | --- |
 | `stack/` | Start, stop and collect logs for the whole system | Phase 1 |
 | `.github/workflows/reusable-*.yml` | Branch-name, PR and security checks every repo calls | Phase 1 |
-| `scripts/` | `check-issue.ts`, used by the shared PR checks | Phase 1 |
+| `tests/` | Tests that run the shared issue check's own script | Phase 1 |
 | `terraform/` | EKS, S3 bucket rules, IAM, SES, RDS (Postgres), MSK (Kafka) | Phase 2 |
 | `deploy/`, `env/` | A Helm chart per service, staging and prod values | Phase 3 |
 
@@ -105,6 +105,7 @@ jobs:
     with:
       image: true       # false where there is no Dockerfile (docs, observability, e2e)
       bun_audit: true   # false where there is no bun.lock (docs, observability)
+      # codeql_languages: '["actions"]'  # where there's no JS/TS outside hidden folders (docs, observability)
     permissions:
       contents: read
       actions: read
@@ -114,7 +115,7 @@ jobs:
 What a caller needs to know:
 
 - **Check names change.** A called job shows up as `<caller job> / <job>`, e.g. `pr-checks / labels` instead of `labels`. Update the required status checks in each repo's branch protection when it switches over.
-- **Releases.** A change to a shared workflow reaches no repo until it is tagged. Fix or extend it here, tag `v1.x.y`, then move the `v1` tag to it. A breaking change gets `v2`, and repos move to it one PR at a time. `reusable-pr-checks.yml` checks out `scripts/check-issue.ts` at its `infra_ref` input (default `v1`): keep it the same as the tag in `uses:`.
+- **Releases.** A change to a shared workflow reaches no repo until it is tagged. Fix or extend it here, tag `v1.x.y`, then move the `v1` tag to it. A breaking change gets `v2`, and repos move to it one PR at a time. The shared workflows check out nothing from this repo, so the ref in `uses:` is the only place a version is named.
 - **Visibility.** Public repos can only call workflows in public repos, which is why this repo is public.
 
 This repo runs the same checks on itself through local callers (`branch-name.yml`, `pr-checks.yml`, `security.yml`), so a change is tested in its own PR before it is tagged.

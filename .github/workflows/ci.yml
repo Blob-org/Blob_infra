@@ -30,7 +30,7 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      - name: Test the scripts
+      - name: Test the shared issue check
         run: bun run test
 
       - name: Lint the stack scripts

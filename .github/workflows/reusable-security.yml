@@ -29,6 +29,14 @@ on:
         description: Build the repo's Dockerfile and scan the image with Trivy.
         type: boolean
         default: true
+      codeql_languages:
+        description: >
+          JSON list of CodeQL languages. `actions` checks the workflow files.
+          Use '["actions"]' where the repo has no JavaScript or TypeScript
+          (outside hidden folders), or CodeQL fails with "could not process
+          any code".
+        type: string
+        default: '["javascript-typescript", "actions"]'
 
 permissions:
   contents: read
@@ -109,7 +117,7 @@ jobs:
       fail-fast: false
       matrix:
         # actions: the workflow files themselves (injection, permissions).
-        language: [javascript-typescript, actions]
+        language: ${{ fromJSON(inputs.codeql_languages) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
