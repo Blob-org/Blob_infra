@@ -49,7 +49,7 @@ Settings (environment variables):
 
 ## Shared workflows
 
-Every repo runs the same branch-name, PR and security checks. Instead of a copy each, they call the versions here, pinned to a tag:
+Every repo runs the same branch-name, PR and security checks. Instead of a copy each, they call the versions here, pinned by commit:
 
 ```yaml
 # .github/workflows/branch-name.yml
@@ -62,7 +62,7 @@ permissions:
   contents: read
 jobs:
   branch-name:
-    uses: Blob-org/Blob_infra/.github/workflows/reusable-branch-name.yml@v1
+    uses: Blob-org/Blob_infra/.github/workflows/reusable-branch-name.yml@c1b723c08491b4fd83faef512053061e693089d8 # v1.1.0
 ```
 
 ```yaml
@@ -78,7 +78,7 @@ permissions:
   contents: read
 jobs:
   pr-checks:
-    uses: Blob-org/Blob_infra/.github/workflows/reusable-pr-checks.yml@v1
+    uses: Blob-org/Blob_infra/.github/workflows/reusable-pr-checks.yml@c1b723c08491b4fd83faef512053061e693089d8 # v1.1.0
     permissions:
       contents: read
       issues: read
@@ -101,7 +101,7 @@ permissions:
   contents: read
 jobs:
   security:
-    uses: Blob-org/Blob_infra/.github/workflows/reusable-security.yml@v1
+    uses: Blob-org/Blob_infra/.github/workflows/reusable-security.yml@c1b723c08491b4fd83faef512053061e693089d8 # v1.1.0
     with:
       image: true       # false where there is no Dockerfile (docs, observability, e2e)
       bun_audit: true   # false where there is no bun.lock (docs, observability)
@@ -115,8 +115,10 @@ jobs:
 What a caller needs to know:
 
 - **Check names change.** A called job shows up as `<caller job> / <job>`, e.g. `pr-checks / labels` instead of `labels`. Update the required status checks in each repo's branch protection when it switches over.
-- **Releases.** A change to a shared workflow reaches no repo until it is tagged. Fix or extend it here, tag `v1.x.y`, then move the `v1` tag to it. A breaking change gets `v2`, and repos move to it one PR at a time. The shared workflows check out nothing from this repo, so the ref in `uses:` is the only place a version is named.
+- **Pinned by commit.** Callers pin a commit SHA with its release in a comment (`@<sha> # v1.1.0`), as they do for every other action, so a moved tag can't change what runs in their CI. Dependabot's `github-actions` updates read the comment and open a PR in each repo when a newer release is tagged here, on their weekly run once it is 14 days old. For an urgent fix, update the pins by hand.
+- **Releases.** A change here reaches no repo until it is released: merge it, then tag `v1.x.y` on `main` (`v2.0.0` for a breaking change, such as a removed input or a renamed job). The shared workflows check out nothing from this repo, so the `uses:` line is the only place a version is named.
 - **Visibility.** Public repos can only call workflows in public repos, which is why this repo is public.
+- **CodeQL languages.** `reusable-security.yml` scans JavaScript/TypeScript and the workflow files by default. A repo with no JS/TS outside hidden folders (Blob_docs, Blob_observability) passes `codeql_languages: '["actions"]'`, or CodeQL fails with "could not process any code".
 
 This repo runs the same checks on itself through local callers (`branch-name.yml`, `pr-checks.yml`, `security.yml`), so a change is tested in its own PR before it is tagged.
 
