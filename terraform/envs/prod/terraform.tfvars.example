@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars (git-ignored). No secrets belong here.
+account_id        = "123456789012"
+region            = "eu-central-1"
+bucket_name       = "blob-storage-prod"
+app_origins       = ["https://files.example.com"]
+mail_domain       = "example.com"
+mail_from_address = "no-reply@example.com"
+# route53_zone_id = "Z0123456789ABCDEFGHIJ"
+# eks_cluster_name = "blob-prod"

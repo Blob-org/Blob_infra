@@ -4,3 +4,8 @@ stack/logs
 *.tfstate
 *.tfstate.*
 .terraform
+terraform.tfvars
+backend.hcl
+*.tfplan
+# Modules are not roots: only terraform/bootstrap and terraform/envs/* commit a lock file.
+terraform/modules/**/.terraform.lock.hcl

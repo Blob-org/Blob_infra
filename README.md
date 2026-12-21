@@ -9,7 +9,7 @@ Each service still lives in its own repo ([ADR 0008](https://github.com/Blob-org
 | `stack/` | Start, stop and collect logs for the whole system | Phase 1 |
 | `.github/workflows/reusable-*.yml` | Branch-name, PR and security checks every repo calls | Phase 1 |
 | `tests/` | Tests that run the shared issue check's own script | Phase 1 |
-| `terraform/` | EKS, S3 bucket rules, IAM, SES, RDS (Postgres), MSK (Kafka) | Phase 2 |
+| `terraform/` | AWS: files bucket, IAM roles for the pods, SES. Next: EKS, RDS (Postgres), MSK (Kafka) | Phase 2 |
 | `deploy/`, `env/` | A Helm chart per service, staging and prod values | Phase 3 |
 
 No secret is ever committed here: this repo is public, like the service repos. Environments name their secrets; the values live in AWS and GitHub.
@@ -122,6 +122,34 @@ What a caller needs to know:
 
 This repo runs the same checks on itself through local callers (`branch-name.yml`, `pr-checks.yml`, `security.yml`), so a change is tested in its own PR before it is tagged.
 
+## Cloud resources (Terraform)
+
+`terraform/` describes the AWS resources the services use in production. Nothing here runs automatically: a person with admin rights on the AWS account plans and applies it.
+
+| Folder | What |
+| --- | --- |
+| `bootstrap/` | The S3 bucket that holds Terraform state (versioned, encrypted, TLS only). Applied once per account, with local state. |
+| `envs/prod/` | Production. Wires the modules together; state lives in the bootstrap bucket with S3 native locking. |
+| `modules/storage-bucket/` | Blob_storage's files bucket: private, encrypted, TLS only, ACLs off, CORS for direct-to-S3 multipart uploads and the rule that aborts incomplete uploads after 2 days. Replaces Blob_storage `scripts/configure-bucket.ts`. Not versioned, so deleting a file or an account really removes the bytes. |
+| `modules/ses/` | SES domain identity with 2048-bit DKIM, a custom MAIL FROM domain and a configuration set (TLS required, bounces and complaints suppressed). Creates the DNS records in Route 53 when given a zone, or outputs them to publish elsewhere. |
+| `modules/pod-roles/` | One IAM role per workload for EKS Pod Identity, so pods get short-lived credentials and no access keys exist: `storage` (the S3 actions in the Blob_storage README, under `files/` only), `checksum` (read objects only) and `auth` (`ses:SendEmail` from `MAIL_FROM` only). The outbox relay needs no AWS access. Associations are created once `eks_cluster_name` is set. |
+
+### First apply
+
+1. Create the state bucket: `cd terraform/bootstrap && terraform init && terraform apply -var account_id=<id> -var state_bucket_name=<name>`.
+2. In `terraform/envs/prod`, copy `backend.hcl.example` to `backend.hcl` and `terraform.tfvars.example` to `terraform.tfvars`, and fill them in. Both are git-ignored; neither holds a secret.
+3. If the files bucket already exists, uncomment the `import` block in `imports.tf` with its name, so Terraform adopts it instead of failing to create it.
+4. `terraform init -backend-config=backend.hcl`, then `terraform plan`. Read the plan, then `terraform apply`.
+5. SES: publish the records from the `ses_dns_records` output if you gave no Route 53 zone, wait for the domain to show as verified, and [request production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html). Until then SES only delivers to verified addresses.
+
+Before Blob_storage runs on EKS it needs one change: Bun's `S3Client` reads credentials only from `S3_*`/`AWS_*` environment variables, not from the Pod Identity agent, so the server must fetch them through the AWS SDK's credential chain and refresh them. Blob_auth already uses the AWS SDK and works as is.
+
+`allowed_account_ids` stops Terraform from touching any account but the one in `account_id`.
+
+### Checks
+
+CI runs `terraform fmt`, `init` and `validate` on every root and module, and `terraform test` on the modules. The tests only plan, with fake credentials, so they need no AWS account. Dependabot bumps the AWS provider in the roots' lock files.
+
 ## Working here
 
 ```sh
@@ -129,6 +157,8 @@ bun install
 bun run lint && bun run typecheck && bun run test
 shellcheck -x stack/*.sh
 go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+terraform fmt -recursive terraform
+for m in terraform/modules/*; do terraform -chdir="$m" init -backend=false && terraform -chdir="$m" test; done
 ```
 
 CI (`ci.yml`) runs the same. PRs follow the same rules as every Blob repo: a branch named `<feat|fix|docs|chore>/<issue>-slug`, a linked open issue and a type label.
