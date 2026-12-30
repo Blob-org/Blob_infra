@@ -1,0 +1,17 @@
+name: Static analysis
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: static-analysis-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  static-analysis:
+    uses: ./.github/workflows/reusable-static-analysis.yml

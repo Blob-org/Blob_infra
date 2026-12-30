@@ -1,0 +1,126 @@
+name: Static analysis
+
+# Shared static analysis, called by every repo's static-analysis.yml (README
+# "Shared workflows"). Complements CodeQL (reusable-security.yml) and each
+# repo's own Biome and TypeScript checks. The caller sets the triggers (push
+# to main, pull_request) and the concurrency group.
+#
+# - semgrep: security rules for TypeScript, workflows, Dockerfiles, compose
+#   and Terraform. Runs on private repos too, where CodeQL can't.
+# - config-lint: actionlint, shellcheck, hadolint and Trivy's
+#   misconfiguration checks, each only where the repo has such files.
+#
+# Everything is pinned (actions and rules by commit, images by digest,
+# binaries by hash), so a new rule can't turn a repo red on its own.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  semgrep:
+    name: semgrep
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fetch the rules
+        # github.com/semgrep/semgrep-rules at a fixed commit, not the
+        # registry (semgrep.dev), whose rule packs change without notice.
+        env:
+          RULES_COMMIT: 58d30412abfcfc47500ad2c6ffd5915741b18916
+        run: |
+          mkdir -p "$RUNNER_TEMP/semgrep/rules"
+          cd "$RUNNER_TEMP/semgrep/rules"
+          git init -q
+          git fetch -q --depth 1 https://github.com/semgrep/semgrep-rules "$RULES_COMMIT"
+          git checkout -q FETCH_HEAD
+
+      - name: Scan
+        # Findings don't fail this step; the next one decides. A scan that
+        # breaks does. safe.directory: the checkout belongs to another user
+        # than the container's, and Semgrep asks git which files to scan.
+        env:
+          IMAGE: semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+        run: |
+          configs=()
+          for dir in javascript typescript json html bash dockerfile yaml terraform generic problem-based-packs/insecure-transport/js-node; do
+            configs+=(--config "/semgrep/rules/$dir")
+          done
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/semgrep:/semgrep" -w /src \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+            "$IMAGE" semgrep scan --metrics=off --disable-version-check --quiet \
+            "${configs[@]}" --json --output /semgrep/results.json .
+
+      - name: Report findings
+        # Fails on security rules of medium or high confidence. The rest
+        # (style, best practice, low confidence) is mostly noise here. To
+        # accept a finding, put `nosemgrep: <rule id>` and the reason in a
+        # comment on its line. tests/semgrep-report.test.ts runs this script.
+        run: |
+          results="$RUNNER_TEMP/semgrep/results.json"
+          blocking='.results[] | select(.extra.metadata.category == "security"
+            and (.extra.metadata.confidence | IN("MEDIUM", "HIGH")))'
+          echo "Scanned $(jq '.paths.scanned | length' "$results") files."
+          count=$(jq "[$blocking] | length" "$results")
+          if [ "$count" -eq 0 ]; then
+            echo "No findings."
+            exit 0
+          fi
+          # Escaped as workflow commands need: file names and messages are
+          # not trusted text.
+          jq -r "def data: gsub(\"%\"; \"%25\") | gsub(\"\r\"; \"%0D\") | gsub(\"\n\"; \"%0A\");
+            def prop: data | gsub(\":\"; \"%3A\") | gsub(\",\"; \"%2C\");
+            $blocking | \"::error file=\(.path | prop),line=\(.start.line),title=\(.check_id | split(\".\") | last | prop)::\(.extra.message | data)\"" "$results"
+          echo "$count finding(s)."
+          exit 1
+
+  config-lint:
+    name: config-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Workflows (actionlint)
+        # Go is preinstalled on GitHub's Ubuntu runners. Built from source by
+        # module version; Go's checksum database verifies it, so the version
+        # pin is also a content pin. Checks `run:` scripts with shellcheck.
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
+
+      - name: Shell scripts (shellcheck)
+        # shellcheck is preinstalled on GitHub's Ubuntu runners.
+        if: ${{ !cancelled() && hashFiles('**/*.sh') != '' }}
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck -x
+
+      - name: Dockerfile (hadolint)
+        if: ${{ !cancelled() && hashFiles('**/Dockerfile') != '' }}
+        env:
+          VERSION: 2.19.0
+          SHA256: be87c92c3ffa61ebaaa241784b133250fdc024f3c15c3b86a02137d967af599c
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/v${VERSION}/hadolint-linux-x86_64"
+          echo "${SHA256}  $RUNNER_TEMP/hadolint" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/hadolint"
+          git ls-files -z Dockerfile '*/Dockerfile' \
+            | xargs -0 "$RUNNER_TEMP/hadolint" --failure-threshold warning
+
+      - name: Terraform, Kubernetes and Dockerfile misconfigurations (Trivy)
+        # --skip-check-update: the checks built into this version, not the
+        # latest bundle. To accept a finding, put `#trivy:ignore:<id>` and
+        # the reason above the resource.
+        if: ${{ !cancelled() && hashFiles('**/*.tf', '**/Dockerfile', '**/Chart.yaml') != '' }}
+        env:
+          VERSION: 0.76.1
+          SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/trivy.tgz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${VERSION}/trivy_${VERSION}_Linux-64bit.tar.gz"
+          echo "${SHA256}  $RUNNER_TEMP/trivy.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" config --skip-check-update \
+            --severity HIGH,CRITICAL --exit-code 1 .
