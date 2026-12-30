@@ -15,6 +15,10 @@ updates:
       default-days: 14
     labels: [enhancement]
     open-pull-requests-limit: 5
+    groups:
+      # init and analyze must be the same version, or CodeQL fails.
+      codeql-action:
+        patterns: ["github/codeql-action/*"]
 
   - package-ecosystem: terraform
     directories:
