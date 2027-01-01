@@ -80,6 +80,9 @@ resource "aws_s3_bucket_ownership_controls" "state" {
   }
 }
 
+# S3-managed keys (AES256), not a customer-managed KMS key: that would add a
+# key policy and a cost per request, and nothing here needs its own key.
+#trivy:ignore:AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
   bucket = aws_s3_bucket.state.id
 

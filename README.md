@@ -7,8 +7,8 @@ Each service still lives in its own repo ([ADR 0008](https://github.com/Blob-org
 | Folder | What | Status |
 | --- | --- | --- |
 | `stack/` | Start, stop and collect logs for the whole system | Phase 1 |
-| `.github/workflows/reusable-*.yml` | Branch-name, PR and security checks every repo calls | Phase 1 |
-| `tests/` | Tests that run the shared issue check's own script | Phase 1 |
+| `.github/workflows/reusable-*.yml` | Branch-name, PR, security and static-analysis checks every repo calls | Phase 1 |
+| `tests/` | Tests that run the shared workflows' own scripts | Phase 1 |
 | `terraform/` | AWS: files bucket, IAM roles for the pods, SES. Next: EKS, RDS (Postgres), MSK (Kafka) | Phase 2 |
 | `deploy/`, `env/` | A Helm chart per service, staging and prod values | Phase 3 |
 
@@ -49,7 +49,7 @@ Settings (environment variables):
 
 ## Shared workflows
 
-Every repo runs the same branch-name, PR and security checks. Instead of a copy each, they call the versions here, pinned by commit:
+Every repo runs the same branch-name, PR, security and static-analysis checks. Instead of a copy each, they call the versions here, pinned by commit:
 
 ```yaml
 # .github/workflows/branch-name.yml
@@ -112,6 +112,36 @@ jobs:
       security-events: write
 ```
 
+```yaml
+# .github/workflows/static-analysis.yml
+name: Static analysis
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: static-analysis-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  static-analysis:
+    uses: Blob-org/Blob_infra/.github/workflows/reusable-static-analysis.yml@<sha> # v1.2.0
+```
+
+### What static analysis runs where
+
+| Check | Tool | Defined in |
+| --- | --- | --- |
+| `static-analysis / semgrep` | Semgrep security rules (TypeScript, workflows, Dockerfiles, compose, Terraform) at a pinned commit. Fails on medium or high confidence. Also covers Blob_e2e, which is private, so CodeQL can't run there. | `reusable-static-analysis.yml` |
+| `static-analysis / config-lint` | actionlint, shellcheck, hadolint (warnings and up) and Trivy misconfiguration checks (HIGH and CRITICAL), each where the repo has such files | `reusable-static-analysis.yml` |
+| `security / codeql (…)` | CodeQL `security-extended` | `reusable-security.yml` |
+| The repo's CI job | Biome and `tsc`, with unhandled promises and unused code as errors | Each repo's `biome.json` and `tsconfig.json` |
+
+To accept a Semgrep finding, put `nosemgrep: <rule id>` and the reason in a comment on its line. For Trivy, put `#trivy:ignore:<id>` and the reason above the resource; for shellcheck, `# shellcheck disable=<code>`; for hadolint, `# hadolint ignore=<code>`.
+
+Dependabot can't bump the tool versions pinned inside the script steps (Semgrep and its rules, actionlint, hadolint, Trivy). Update them by hand now and then, with a release here.
+
 What a caller needs to know:
 
 - **Check names change.** A called job shows up as `<caller job> / <job>`, e.g. `pr-checks / labels` instead of `labels`. Update the required status checks in each repo's branch protection when it switches over.
@@ -120,7 +150,7 @@ What a caller needs to know:
 - **Visibility.** Public repos can only call workflows in public repos, which is why this repo is public.
 - **CodeQL languages.** `reusable-security.yml` scans JavaScript/TypeScript and the workflow files by default. A repo with no JS/TS outside hidden folders (Blob_docs, Blob_observability) passes `codeql_languages: '["actions"]'`, or CodeQL fails with "could not process any code".
 
-This repo runs the same checks on itself through local callers (`branch-name.yml`, `pr-checks.yml`, `security.yml`), so a change is tested in its own PR before it is tagged.
+This repo runs the same checks on itself through local callers (`branch-name.yml`, `pr-checks.yml`, `security.yml`, `static-analysis.yml`), so a change is tested in its own PR before it is tagged.
 
 ## Cloud resources (Terraform)
 
@@ -161,4 +191,4 @@ terraform fmt -recursive terraform
 for m in terraform/modules/*; do terraform -chdir="$m" init -backend=false && terraform -chdir="$m" test; done
 ```
 
-CI (`ci.yml`) runs the same. PRs follow the same rules as every Blob repo: a branch named `<feat|fix|docs|chore>/<issue>-slug`, a linked open issue and a type label.
+CI (`ci.yml` and `static-analysis.yml`) runs the same. PRs follow the same rules as every Blob repo: a branch named `<feat|fix|docs|chore>/<issue>-slug`, a linked open issue and a type label.

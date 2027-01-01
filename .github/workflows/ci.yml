@@ -30,18 +30,8 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      - name: Test the shared issue check
+      - name: Test the shared workflows' scripts
         run: bun run test
-
-      - name: Lint the stack scripts
-        # shellcheck is preinstalled on GitHub's Ubuntu runners.
-        run: shellcheck -x stack/*.sh
-
-      - name: Lint the workflows
-        # Go is preinstalled on GitHub's Ubuntu runners. Built from source by
-        # module version; Go's checksum database verifies it, so the version
-        # pin is also a content pin.
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
 
   terraform:
     name: Terraform
